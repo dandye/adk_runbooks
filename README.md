@@ -169,6 +169,32 @@ adk web
 
 ---
 
+## Dynamic Workflows (`/run-workflow`)
+
+ADK Runbooks includes three programmatic [Antigravity Dynamic Workflows](docs/DYNAMIC_WORKFLOWS.md) built on a shared `adk_runbooks_flow` Python library (`workflows/adk_runbooks_flow/`). All three run directly against local repository files with zero cloud credentials or MCP server dependencies, isolating per-item agent contexts and enforcing deterministic Python gates for runbook hygiene, containment safety, and Chronicle SIEM YARA-L 2.0 rule structure.
+
+| Workflow | Purpose | Key deterministic gates |
+|---|---|---|
+| `adk_skill_hygiene_audit` | Parallel `SKILL.md` runbook hygiene audit across `skills/` with persistent 2-turn Lead Auditor synthesis | `audit_skill_static` (`RB-01`..`RB-07` budgets and hygiene), TF-IDF frontmatter overlap detection, sibling-safe `capped_map` |
+| `adk_eval_trajectory_triage` | Parallel failure attribution over `evals/datasets/` with Two-Loop Agent Quality Flywheel brief and `advanced.verify` gate | Entity-kind-aware `filter_containment_targets` blocking RFC 1918/loopback IPs and signed OS binaries while preserving hostnames |
+| `adk_yaral2_detection_pipeline` | Persistent 2-turn Architect, fault-tolerant candidate drafting, and bounded `pipeline()` repair for Chronicle SIEM YARA-L 2.0 UDM event-stream rules | `validate_yaral2_structure` and Turn 1 scope separation keeping Chronicle SIEM YARA-L 2.0 distinct from standard YARA static/memory byte signatures |
+
+Workspace discovery reads regular-file mirrors under `.agents/workflows/` (zero symlinks). Verify sync and offline workflow tests with:
+
+```bash
+REPO_DIR="."
+python3 -B "$REPO_DIR/scripts/sync_workspace_workflows.py" --check
+"$REPO_DIR/.venv/bin/python" -B -m pytest "$REPO_DIR/tests/workflows" -v
+```
+
+Read the full documentation and evaluation records:
+
+- Usage guide, `/run-workflow` App and CLI invocations, and `Args` schemas: [docs/DYNAMIC_WORKFLOWS.md](docs/DYNAMIC_WORKFLOWS.md)
+- Live 12-skill fan-out vs. single-agent benchmark results and runtime telemetry: [docs/benchmarks/dynamic_workflows_vs_single_agent.md](docs/benchmarks/dynamic_workflows_vs_single_agent.md)
+- Architectural decision record (MADR + OKF v0.3): [docs/adr/0001-dynamic-workflows-and-fault-tolerant-fanout.md](docs/adr/0001-dynamic-workflows-and-fault-tolerant-fanout.md)
+
+---
+
 ## Testing & Benchmarking
 
 ### Running Test Suites
