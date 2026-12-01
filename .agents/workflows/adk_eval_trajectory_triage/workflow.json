@@ -1,0 +1,61 @@
+{
+  "name": "adk_eval_trajectory_triage",
+  "description": "ADK Runbooks evaluation dataset and trace trajectory triage. Loads an evaluation dataset locally, verifies referenced SKILL.md paths in Python, fans out fault-tolerant parallel scenario failure attribution with capped concurrency, strips non-containable containment targets (RFC 1918/loopback IPs and signed OS LOLBin hashes/binaries without blocking hostnames) deterministically in Python, and drafts a compact ranked Two-Loop Agent Quality Flywheel remediation brief gated by adk_runbooks_flow.verify_artifact with one corrective revision. Needs only the adk_runbooks_flow library.",
+  "args": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "dataset_path": {
+        "type": "string",
+        "minLength": 1,
+        "default": "evals/datasets/production_regressions.json",
+        "description": "Workspace-relative or absolute path to the evaluation dataset JSON file (top-level list, dict-of-dicts mapping, or object wrapping scenarios, eval_cases, or regressions)."
+      },
+      "max_scenarios": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 40,
+        "default": 8,
+        "description": "Maximum number of scenarios to triage in parallel (one investigator agent per scenario)."
+      },
+      "max_in_flight": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 10,
+        "default": 4,
+        "description": "Maximum number of scenario attribution agents running concurrently."
+      },
+      "worker_model": {
+        "type": "string",
+        "enum": ["inherit", "flash_lite", "flash", "pro"],
+        "default": "flash",
+        "description": "Model tier for per-scenario attribution agents."
+      },
+      "investigator_timeout_seconds": {
+        "type": "integer",
+        "minimum": 60,
+        "maximum": 1800,
+        "default": 480,
+        "description": "Per-scenario investigator timeout in seconds. A timed-out or failed investigator never cancels siblings; its scenario is recorded as INCOMPLETE_NEEDS_REVIEW."
+      },
+      "investigator_tool_budget": {
+        "type": "integer",
+        "minimum": 3,
+        "maximum": 30,
+        "default": 8,
+        "description": "Maximum number of local file read tool calls each per-scenario attribution agent may perform before calling finish."
+      },
+      "agent_type": {
+        "type": "string",
+        "minLength": 1,
+        "default": "self",
+        "description": "Agent type (type_name) for scenario attribution, Flywheel brief synthesis, and verification agents."
+      },
+      "report_path": {
+        "type": "string",
+        "minLength": 1,
+        "description": "Optional absolute or workspace-relative path where the Markdown Flywheel remediation brief is written via write_file (refused if containment safety verification fails)."
+      }
+    }
+  }
+}

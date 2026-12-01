@@ -1,0 +1,5 @@
+{
+  "name": "adk_runbooks_flow",
+  "description": "Shared ADK Runbooks workflow library built on stdlib asyncio and public run_workflow primitives: timeouts, bounded fan-out, shuffled candidate selection, artifact verification, safe workspace I/O, SKILL.md static/overlap auditing, Chronicle SIEM YARA-L 2.0 validation (distinct from standard YARA), and containment safety gates.",
+  "library": true
+}

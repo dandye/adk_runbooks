@@ -1,0 +1,76 @@
+{
+  "name": "adk_skill_hygiene_audit",
+  "description": "High-fan-out parallel runbook and skill hygiene audit across ADK SKILL.md files. Runs deterministic Python repo-contract static checks (RB-01 through RB-07 blocking issues vs. compression advisories) and TF-IDF frontmatter overlap detection, fans out isolated per-skill review workers (default worker_model flash) with capped concurrency and fault tolerance so failures degrade to INCOMPLETE_NEEDS_REVIEW without cancelling siblings, then uses one persistent two-turn Lead Runbook Auditor to cluster systemic issues (including Chronicle SIEM YARA-L 2.0 vs. standard YARA clarity and LOLBin/RFC-1918 containment guards) and verify the final Markdown report. Needs the adk_runbooks_flow library.",
+  "args": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "skills_root": {
+        "type": "string",
+        "minLength": 1,
+        "default": "skills",
+        "description": "Path to the skills root directory containing <category>/<skill>/SKILL.md files (resolved inside the workspace root; symlinks and workspace escapes are rejected)."
+      },
+      "categories": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "minLength": 1
+        },
+        "description": "Optional list of category subdirectory names under skills_root to audit (for example triage, detection, hunting). When omitted or empty, all categories are scanned."
+      },
+      "max_skills": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 100,
+        "default": 16,
+        "description": "Maximum number of deterministically sorted SKILL.md files to audit."
+      },
+      "max_in_flight": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 12,
+        "default": 6,
+        "description": "Maximum number of per-skill review worker agents running concurrently."
+      },
+      "overlap_threshold": {
+        "type": "number",
+        "minimum": 0.0,
+        "maximum": 1.0,
+        "default": 0.35,
+        "description": "Minimum TF-IDF cosine similarity threshold over positive SKILL.md frontmatter trigger clauses to flag as a frontmatter routing collision."
+      },
+      "worker_model": {
+        "type": "string",
+        "enum": ["inherit", "flash_lite", "flash", "pro"],
+        "default": "flash",
+        "description": "Model tier for isolated per-skill review worker agents."
+      },
+      "worker_timeout_seconds": {
+        "type": "integer",
+        "minimum": 60,
+        "maximum": 1800,
+        "default": 480,
+        "description": "Per-skill worker and Lead Runbook Auditor timeout in seconds. Timed-out or failed workers are recorded as INCOMPLETE_NEEDS_REVIEW without cancelling sibling workers."
+      },
+      "worker_tool_budget": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 20,
+        "default": 4,
+        "description": "Hard cap on total tool calls each per-skill worker may make (prompt already inlines static findings, rival overlap, and bounded skill text so workers normally need zero tool calls)."
+      },
+      "agent_type": {
+        "type": "string",
+        "minLength": 1,
+        "default": "self",
+        "description": "Agent type (type_name) used for per-skill workers and the persistent Lead Runbook Auditor."
+      },
+      "report_path": {
+        "type": "string",
+        "minLength": 1,
+        "description": "Optional file path where the Markdown hygiene audit report is written via call_tool(write_file). Relative paths resolve inside the workspace root."
+      }
+    }
+  }
+}
