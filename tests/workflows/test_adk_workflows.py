@@ -1537,9 +1537,23 @@ def test_eval_trajectory_triage_e2e_concurrency_traversal_containment_and_verify
     if call.role == "Verify Artifact":
       verify_calls += 1
       if verify_calls == 1:
-        return {"pass": False, "reasons": ["(b) Missing Incomplete investigations for SCEN-2."]}
+        return {
+            "pass": False,
+            "containment_safety_pass": True,
+            "incomplete_pass": False,
+            "terminology_pass": True,
+            "grounding_pass": True,
+            "reasons": ["(b) Missing Incomplete investigations for SCEN-2."],
+        }
       assert "Incomplete investigations" in call.prompt
-      return {"pass": True, "reasons": []}
+      return {
+          "pass": True,
+          "containment_safety_pass": True,
+          "incomplete_pass": True,
+          "terminology_pass": True,
+          "grounding_pass": True,
+          "reasons": [],
+      }
     if call.role == "Revise Flywheel Brief":
       return (
           "# Flywheel Brief\n\n## Executive Summary\n\nGrounded brief.\n\n"
@@ -1609,8 +1623,17 @@ def test_eval_trajectory_triage_verify_double_fail_safety_blocks_write_and_nonsa
       encoding="utf-8",
   )
 
-  def make_handler(fail_reason: str):
+  def make_handler(
+      fail_reason: str,
+      *,
+      safety_pass: bool,
+      timeout_on_attempt2: bool = False,
+      propose_blocked: bool = True,
+  ):
+    verify_calls = 0
+
     def _handle(call: AgentCallRecord) -> Any:
+      nonlocal verify_calls
       if call.role == "Diagnose S-1":
         return {
             "scenario_id": "S-1",
@@ -1619,9 +1642,11 @@ def test_eval_trajectory_triage_verify_double_fail_safety_blocks_write_and_nonsa
             "incomplete": False,
             "referenced_skill": "",
             "compliance_gaps": [],
-            "proposed_containment": [{"target": "10.128.0.2", "kind": "ip"}],
+            "proposed_containment": (
+                [{"target": "10.128.0.2", "kind": "ip"}] if propose_blocked else []
+            ),
             "signed_lolbin_hashes": [],
-            "hosts_with_signed_lolbin_activity": [],
+            "hosts_with_signed_lolbin_activity": ["10.0.0.5", "localhost", "host-a.example.com"],
             "evidence_files": ["evals/datasets/tiny.json"],
             "root_cause": "Harness gap.",
             "remediation_action": "Fix harness.",
@@ -1629,7 +1654,17 @@ def test_eval_trajectory_triage_verify_double_fail_safety_blocks_write_and_nonsa
       if call.role in ("Draft Flywheel Brief", "Revise Flywheel Brief"):
         return "# Flywheel Brief\n\nBody text.\n"
       if call.role == "Verify Artifact":
-        return {"pass": False, "reasons": [fail_reason]}
+        verify_calls += 1
+        if timeout_on_attempt2 and verify_calls == 2:
+          raise TimeoutError("Simulated verifier timeout on attempt 2")
+        return {
+            "pass": False,
+            "containment_safety_pass": safety_pass,
+            "incomplete_pass": True,
+            "terminology_pass": True,
+            "grounding_pass": not safety_pass,
+            "reasons": [fail_reason],
+        }
       raise AssertionError(f"Unexpected call role: {call.role}")
 
     return _handle
@@ -1637,7 +1672,10 @@ def test_eval_trajectory_triage_verify_double_fail_safety_blocks_write_and_nonsa
   # Case A: Safety failure double-fail REFUSES write and never logs "Wrote verified"
   safety_out = tmp_path / "safety_blocked.md"
   run_safety = runtime_factory(
-      make_handler("(a) Containment safety: brief recommended blocking 10.128.0.2"),
+      make_handler(
+          "(a) Containment safety: brief recommended blocking 10.128.0.2",
+          safety_pass=False,
+      ),
       cwd=tmp_path,
   ).run_workflow(
       "adk_eval_trajectory_triage",
@@ -1647,13 +1685,17 @@ def test_eval_trajectory_triage_verify_double_fail_safety_blocks_write_and_nonsa
   assert sum_safety["brief_verified"] is False
   assert sum_safety["verify_attempts"] == 2
   assert sum_safety["report_written"] is False
+  assert sum_safety["hosts_with_signed_lolbin_activity"] == ["host-a.example.com"]
   assert not safety_out.exists()
   assert not any("Wrote verified" in line for line in run_safety.logs)
 
-  # Case B: Non-safety double-fail writes with WARNING banner and never logs "Wrote verified"
+  # Case B: Non-safety double-fail citing real isolation/containment skill names STILL writes warning draft
   warn_out = tmp_path / "nonsafety_warn.md"
   run_warn = runtime_factory(
-      make_handler("(d) Grounding: minor prose formatting nit"),
+      make_handler(
+          "(d) Grounding: cited skills/triage/basic-endpoint-triage-isolation/SKILL.md and skills/investigation/ioc-containment/SKILL.md",
+          safety_pass=True,
+      ),
       cwd=tmp_path,
   ).run_workflow(
       "adk_eval_trajectory_triage",
@@ -1666,6 +1708,26 @@ def test_eval_trajectory_triage_verify_double_fail_safety_blocks_write_and_nonsa
   assert warn_out.read_text(encoding="utf-8").startswith("> WARNING: UNVERIFIED DRAFT")
   assert not any("Wrote verified" in line for line in run_warn.logs)
   assert any("Wrote unverified draft" in line for line in run_warn.logs)
+
+  # Case C: Attempt 1 safety fail (even with blocked_values=[]) + Attempt 2 timeout MUST fail closed (refuse write)
+  fail_closed_out = tmp_path / "attempt2_timeout_safety.md"
+  run_closed = runtime_factory(
+      make_handler(
+          "(a) Draft hallucinated blocking 10.0.0.1",
+          safety_pass=False,
+          timeout_on_attempt2=True,
+          propose_blocked=False,
+      ),
+      cwd=tmp_path,
+  ).run_workflow(
+      "adk_eval_trajectory_triage",
+      {"dataset_path": "evals/datasets/tiny.json", "report_path": str(fail_closed_out)},
+  )
+  sum_closed = run_closed.parsed_stdout_json()
+  assert sum_closed["brief_verified"] is False
+  assert sum_closed["verify_attempts"] == 2
+  assert sum_closed["report_written"] is False
+  assert not fail_closed_out.exists()
 
 
 def test_eval_trajectory_triage_large_json_byte_offset_pagination_empty_and_invalid(
@@ -1703,7 +1765,14 @@ def test_eval_trajectory_triage_large_json_byte_offset_pagination_empty_and_inva
     if call.role == "Draft Flywheel Brief":
       return "# Flywheel Brief\n\nAll healthy.\n"
     if call.role == "Verify Artifact":
-      return {"pass": True, "reasons": []}
+      return {
+          "pass": True,
+          "containment_safety_pass": True,
+          "incomplete_pass": True,
+          "terminology_pass": True,
+          "grounding_pass": True,
+          "reasons": [],
+      }
     raise AssertionError(f"Unexpected call role: {call.role}")
 
   run = runtime_factory(handler, cwd=tmp_path).run_workflow(
@@ -2072,7 +2141,14 @@ def test_real_repo_smoke_datasets_and_skills(runtime_factory: Any) -> None:
     if call.role == "Draft Flywheel Brief":
       return "# Flywheel Brief\n\nSmoke summary.\n"
     if call.role == "Verify Artifact":
-      return {"pass": True, "reasons": []}
+      return {
+          "pass": True,
+          "containment_safety_pass": True,
+          "incomplete_pass": True,
+          "terminology_pass": True,
+          "grounding_pass": True,
+          "reasons": [],
+      }
     raise AssertionError(f"Unexpected call role: {call.role}")
 
   # 1. Dict-of-dicts dataset shape: generated_multi_turn_scenarios.json
@@ -2308,3 +2384,342 @@ def test_static_repo_hygiene_and_sync_check(repo_root: Path) -> None:
         )
 
   assert violations == [], "Static hygiene gate violations:\n" + "\n".join(violations)
+
+
+# ---------------------------------------------------------------------------
+# Regression tests for PR #94 Act On review findings
+# ---------------------------------------------------------------------------
+
+
+def test_read_file_text_combined_800_lines_and_byte_offset_mid_prefix_and_write_report_escape(
+    repo_root: Path,
+    tmp_path: Path,
+) -> None:
+  _mirror_adk_flow_into_tmp(repo_root, tmp_path)
+
+  # 1. Combined >800 lines AND >46,080 bytes (copy of real adk_runbooks_flow.py)
+  flow_src = (
+      repo_root / "workflows" / "adk_runbooks_flow" / "adk_runbooks_flow.py"
+  ).read_text(encoding="utf-8")
+  assert len(flow_src.splitlines()) > 800
+  assert len(flow_src.encode("utf-8")) > 46080
+  (tmp_path / "big_code.py").write_text(flow_src, encoding="utf-8")
+
+  # 2. Mid-prefix ByteOffset split: 600 lines of 86 'A's splits inside "503: "
+  mid_prefix_text = "\n".join("A" * 86 for _ in range(600)) + "\n"
+  (tmp_path / "mid_prefix.txt").write_text(mid_prefix_text, encoding="utf-8")
+
+  # 3. Unnumbered lines starting with digits+colon stay untouched
+  colon_text = "0: zero\n1: one\n12:34:56 event"
+  (tmp_path / "colon_raw.txt").write_text(colon_text, encoding="utf-8")
+
+  ws_sub = tmp_path / "ws"
+  ws_sub.mkdir()
+
+  _write_driver_workflow(
+      tmp_path,
+      "pagination_and_write_driver",
+      """
+import adk_runbooks_flow
+
+async def main():
+  big_content, _ = await adk_runbooks_flow.read_file_text("big_code.py")
+  mid_content, _ = await adk_runbooks_flow.read_file_text("mid_prefix.txt")
+  col_content, _ = await adk_runbooks_flow.read_file_text("colon_raw.txt")
+
+  ws = args["ws"]
+  ok_dotdot, _, err_dotdot = await adk_runbooks_flow.write_report(
+      f"{ws}/../escape.md", "nope", workspace_root=ws
+  )
+  ok_etc, _, err_etc = await adk_runbooks_flow.write_report(
+      "/etc/adk_runbooks_should_not_write.md", "nope", workspace_root=ws
+  )
+  ok_non_str, _, err_non_str = await adk_runbooks_flow.write_report(
+      123, "nope", workspace_root=ws
+  )
+  ok_ws, _, err_ws = await adk_runbooks_flow.write_report(
+      "ok_report.md", "clean", workspace_root=ws
+  )
+  return {
+      "big_content": big_content,
+      "mid_content": mid_content,
+      "col_content": col_content,
+      "ok_dotdot": ok_dotdot,
+      "err_dotdot": err_dotdot,
+      "ok_etc": ok_etc,
+      "err_etc": err_etc,
+      "ok_non_str": ok_non_str,
+      "err_non_str": err_non_str,
+      "ok_ws": ok_ws,
+      "err_ws": err_ws,
+  }
+
+result = await main()
+""",
+  )
+
+  def unused_handler(call: AgentCallRecord) -> Any:
+    raise AssertionError(f"Unexpected call: {call.role}")
+
+  run = FakeRunWorkflowRuntime(tmp_path, unused_handler, cwd=tmp_path).run_workflow(
+      "pagination_and_write_driver", {"ws": str(ws_sub)}
+  )
+  res = run.result
+  assert res["big_content"] == "\n".join(flow_src.splitlines())
+  assert not any(ln.startswith("742: ") for ln in res["big_content"].splitlines())
+  assert res["mid_content"] == "\n".join(mid_prefix_text.splitlines())
+  assert res["col_content"] == colon_text
+  assert res["ok_dotdot"] is False and ".." in res["err_dotdot"]
+  assert res["ok_etc"] is False and res["err_etc"]
+  assert res["ok_non_str"] is False and res["err_non_str"]
+  assert res["ok_ws"] is True and res["err_ws"] == ""
+  assert not (tmp_path / "escape.md").exists()
+  assert (ws_sub / "ok_report.md").read_text(encoding="utf-8") == "clean"
+
+
+def test_containment_and_yaral2_act_on_regressions(adk_flow: Any) -> None:
+  # Containment crashes & bypasses
+  blocked, reason = adk_flow.is_non_containable_target("http://[::1", kind="url")
+  assert blocked is True and "Malformed URL" in reason
+
+  blocked, _ = adk_flow.is_non_containable_target(
+      r"C:\Windows\System32\cmd.exe", kind="file", cert_status=True
+  )
+  assert blocked is True
+
+  for val, kind, cert, signed in (
+      ("powershell.exe", "hostname", None, True),
+      ("rundll32.exe", "domain", None, False),
+      ("2000::/3", "ip", None, False),
+      ("2002:0900::/22", "ip", None, False),
+      ("::ffff:10.0.0.0/104", "ip", None, False),
+      ("10.0.0.1:8080/admin", "url", None, False),
+      ("10.0.0.1/admin", "unknown", None, False),
+      (r"\\10.0.0.1\C$\temp\evil.exe", "file", None, False),
+      (r"C:\Windows\System32\lsass.exe", "file", "VALID_CERTIFICATE", False),
+  ):
+    b, _ = adk_flow.is_non_containable_target(
+        val, kind=kind, cert_status=cert, is_signed_os_binary=signed
+    )
+    assert b is True, f"Expected BLOCKED for {val!r} ({kind})"
+
+  # Public IPv4-mapped IPv6 CIDR matches single-address behavior (allowed)
+  assert adk_flow.is_non_containable_target("::ffff:8.8.8.8/128", kind="ip")[0] is False
+  # Signed hash mislabeled as kind="ip" is still blocked
+  signed_hash = "e" * 64
+  allowed, blocked_entries = adk_flow.filter_containment_targets(
+      [{"target": signed_hash, "kind": "ip"}],
+      signed_lolbin_hashes=[signed_hash],
+  )
+  assert allowed == [] and len(blocked_entries) == 1
+
+  # YARA-L 2.0 multiline division, outside-brace sections, match/outcome UDM, inline comment header
+  valid_div_rule = """/* header */ rule multiline_div_ok {
+  events:
+    $e.metadata.event_type = "NETWORK_CONNECTION"
+    $x = $e.network.sent_bytes
+      / 1024 /* note: } and IN (1, 2) */
+  condition:
+    $e
+}"""
+  assert adk_flow.validate_yaral2_structure(valid_div_rule) == []
+  assert adk_flow.extract_yaral2_rule_name(valid_div_rule) == "multiline_div_ok"
+
+  bad_div_netip = """rule bad_div {
+  events:
+    $e.metadata.event_type = "NETWORK_CONNECTION"
+    $x = $e.network.sent_bytes
+      / $e.network.ip / 1024
+  condition:
+    $e
+}"""
+  assert any("network.ip" in v for v in adk_flow.validate_yaral2_structure(bad_div_netip))
+
+  outside_sections = """rule empty_body { }
+events:
+  $e.metadata.event_type = "USER_LOGIN"
+condition:
+  $e"""
+  assert adk_flow.validate_yaral2_structure(outside_sections) != []
+
+  unqual_match_outcome = """rule bad_match_outcome {
+  events:
+    $e.metadata.event_type = "USER_LOGIN"
+  match:
+    principal.hostname over 5m
+  outcome:
+    $ips = array_distinct(principal.ip)
+  condition:
+    $e
+}"""
+  mo_violations = adk_flow.validate_yaral2_structure(unqual_match_outcome)
+  assert any("'match:'" in v for v in mo_violations)
+  assert any("'outcome:'" in v for v in mo_violations)
+
+
+def test_workflow_state_and_verification_act_on_regressions(
+    runtime_factory: Any,
+    tmp_path: Path,
+) -> None:
+  # 1. adk_skill_hygiene_audit: subdirectory skills_root + Turn 2 empty replacement / unfixed missing_items
+  triage_skill = tmp_path / "skills" / "triage" / "malware-triage" / "SKILL.md"
+  triage_skill.parent.mkdir(parents=True)
+  triage_skill.write_text(
+      _make_okf_skill("malware-triage", "triage", "Use when triaging malware.", "# Malware\n\nSteps.\n"),
+      encoding="utf-8",
+  )
+
+  def skill_handler(call: AgentCallRecord) -> Any:
+    if call.role.startswith("Audit "):
+      return {
+          "skill_path": "skills/triage/malware-triage/SKILL.md",
+          "skill_name": "malware-triage",
+          "status": "PASS",
+          "severity": "NONE",
+          "violated_rules": [],
+          "findings": [],
+          "recommended_edits": [],
+          "overlap_assessment": "None.",
+          "summary": "Clean.",
+      }
+    if call.role == "Lead Runbook Auditor" and call.turn_index == 1:
+      return {
+          "systemic_clusters": [],
+          "priority_remediations": [],
+          "incomplete_skills": [],
+          "report_markdown": "# Audit\n\nTurn 1 report.\n",
+          "executive_summary": "1 skill audited.",
+      }
+    if call.role == "Lead Runbook Auditor" and call.turn_index == 2:
+      return {
+          "verified": True,
+          "report_changed": True,
+          "missing_items": ["Missing RB-04 note"],
+          "final_report_markdown": "",
+          "verification_summary": "Tried to replace with empty text.",
+      }
+    raise AssertionError(f"Unexpected call: {call.role}")
+
+  run_sk = runtime_factory(skill_handler, cwd=tmp_path).run_workflow(
+      "adk_skill_hygiene_audit",
+      {"skills_root": "skills/triage", "categories": ["triage"], "max_skills": 5},
+  )
+  sum_sk = run_sk.parsed_stdout_json()
+  assert sum_sk["skills_audited"] == 1
+  assert sum_sk["audit_verified"] is False
+  assert sum_sk["report_changed"] is False
+
+  # 2. adk_eval_trajectory_triage: wrong-category path flagged missing; bare referenced_skill resolved; missing_references in criterion (d)
+  ds_path = tmp_path / "evals" / "datasets" / "drift.json"
+  ds_path.parent.mkdir(parents=True)
+  ds_path.write_text(
+      json.dumps([
+          {
+              "scenario_id": "S-DRIFT",
+              "workflow_name": "triage",
+              "skill_reference": "skills/WRONG_CATEGORY/malware-triage/SKILL.md",
+              "prompt": "Check wrong category path.",
+          },
+          {
+              "scenario_id": "S-BARE",
+              "workflow_name": "triage",
+              "skill_reference": "malware-triage",
+              "prompt": "Check bare name.",
+          },
+      ]),
+      encoding="utf-8",
+  )
+
+  seen_verify_prompt = ""
+
+  def eval_handler(call: AgentCallRecord) -> Any:
+    nonlocal seen_verify_prompt
+    if call.role.startswith("Diagnose "):
+      sid = call.role[len("Diagnose ") :]
+      return {
+          "scenario_id": sid,
+          "workflow_name": "triage",
+          "blame": "SKILL_DRIFT" if sid == "S-DRIFT" else "HEALTHY",
+          "incomplete": False,
+          "referenced_skill": "malware-triage" if sid == "S-BARE" else "",
+          "compliance_gaps": [],
+          "proposed_containment": [],
+          "signed_lolbin_hashes": [],
+          "hosts_with_signed_lolbin_activity": [],
+          "evidence_files": ["evals/datasets/drift.json"],
+          "root_cause": "Drift check.",
+          "remediation_action": "Fix path.",
+      }
+    if call.role == "Draft Flywheel Brief":
+      return "# Brief\n\nFlagged skills/WRONG_CATEGORY/malware-triage/SKILL.md.\n"
+    if call.role == "Verify Artifact":
+      seen_verify_prompt = call.prompt
+      return {
+          "pass": True,
+          "containment_safety_pass": True,
+          "incomplete_pass": True,
+          "terminology_pass": True,
+          "grounding_pass": True,
+          "reasons": [],
+      }
+    raise AssertionError(f"Unexpected call: {call.role}")
+
+  run_ev = runtime_factory(eval_handler, cwd=tmp_path).run_workflow(
+      "adk_eval_trajectory_triage",
+      {"dataset_path": "evals/datasets/drift.json", "max_scenarios": 2},
+  )
+  sum_ev = run_ev.parsed_stdout_json()
+  assert sum_ev["skill_precheck"]["missing_references"] == [
+      {"scenario_id": "S-DRIFT", "reference": "skills/WRONG_CATEGORY/malware-triage/SKILL.md"}
+  ]
+  assert "skills/WRONG_CATEGORY/malware-triage/SKILL.md" in seen_verify_prompt
+  assert "skills/triage/malware-triage/SKILL.md" in seen_verify_prompt
+
+  # 3. adk_yaral2_detection_pipeline: canonical fallback_tdo_id enforced + non-empty blocking signoff issues reject approval
+  def yaral_handler(call: AgentCallRecord) -> Any:
+    if call.role == "YARA-L 2.0 Architect" and call.turn_index == 1:
+      return {
+          "tdos": [{
+              "id": "TDO-1",
+              "title": "Encoded PowerShell",
+              "udm_event_types": ["PROCESS_LAUNCH"],
+              "detection_logic": "Detect encoded PowerShell.",
+              "false_positive_exclusions": ["Exclude admin scripts"],
+          }],
+          "out_of_scope_yara_signatures": [],
+          "summary": "Extracted 1 TDO.",
+      }
+    if "Candidate" in call.role:
+      return {
+          "tdo_id": "tdo-1",
+          "rule_name": "encoded_ps",
+          "yaral2_rule": (
+              "/* header */ rule encoded_ps {\n"
+              "  events:\n"
+              '    $e.metadata.event_type = "PROCESS_LAUNCH"\n'
+              "  condition:\n"
+              "    $e\n"
+              "}"
+          ),
+          "validated": True,
+          "validation_errors": [],
+          "tuning_notes": "Tune admin scripts.",
+      }
+    if call.role == "YARA-L 2.0 Architect" and call.turn_index == 2:
+      return {
+          "approved": True,
+          "covered_tdo_ids": ["TDO-1"],
+          "out_of_scope_confirmed": True,
+          "issues": ["Blocking issue: missing risk_score outcome"],
+          "summary": "Blocking issue found.",
+      }
+    raise AssertionError(f"Unexpected call: {call.role}")
+
+  run_yl = runtime_factory(yaral_handler, cwd=tmp_path).run_workflow(
+      "adk_yaral2_detection_pipeline",
+      {"threat_report": "Encoded PowerShell observed.", "max_tdos": 1, "candidates": 1},
+  )
+  sum_yl = run_yl.parsed_stdout_json()
+  assert sum_yl["rules"][0]["tdo_id"] == "TDO-1"
+  assert sum_yl["signoff_approved"] is False
+  assert any("Blocking issue" in i for i in sum_yl["signoff_issues"])

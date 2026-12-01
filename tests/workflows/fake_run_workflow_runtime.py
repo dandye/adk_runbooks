@@ -269,46 +269,57 @@ class FakeRunWorkflowRuntime:
     if text == "":
       return ts_header + "File is empty"
 
-    all_lines = text.splitlines(keepends=True)
+    all_lines = text.splitlines()
     total_lines = len(all_lines)
-    start_line_1 = max(1, StartLine) if StartLine is not None else 1
-    if start_line_1 > total_lines:
-      raise ToolError("read_file", f"StartLine {start_line_1} exceeds {total_lines}")
+    if StartLine is not None:
+      if isinstance(StartLine, bool) or not isinstance(StartLine, int) or StartLine < 1:
+        raise ToolError("read_file", f"invalid StartLine: {StartLine!r}")
+      start_line_1 = min(StartLine, total_lines)
+    else:
+      start_line_1 = 1
     max_end = min(total_lines, start_line_1 + _READ_FILE_MAX_LINES - 1)
-    end_line_1 = min(max_end, EndLine) if EndLine is not None else max_end
+    if EndLine is not None:
+      if isinstance(EndLine, bool) or not isinstance(EndLine, int):
+        raise ToolError("read_file", f"invalid EndLine: {EndLine!r}")
+      end_line_1 = min(max_end, EndLine)
+    else:
+      end_line_1 = max_end
     if end_line_1 < start_line_1:
       raise ToolError("read_file", f"EndLine {end_line_1} < StartLine {start_line_1}")
 
-    range_bytes = "".join(all_lines[start_line_1 - 1 : end_line_1]).encode("utf-8")
+    formatted = "\n".join(
+        f"{start_line_1 + idx}: {line}"
+        for idx, line in enumerate(all_lines[start_line_1 - 1 : end_line_1])
+    )
+    formatted_bytes = formatted.encode("utf-8")
+    total_bytes = len(formatted_bytes)
     offset = 0 if ByteOffset is None else ByteOffset
-    if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
+    if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0 or offset > total_bytes:
       raise ToolError("read_file", f"invalid ByteOffset: {offset!r}")
-    if offset >= len(range_bytes):
-      return ts_header + "File is empty"
 
-    end_byte = min(len(range_bytes), offset + _READ_FILE_MAX_BYTES)
-    next_byte_offset: int | None = None
-    if end_byte < len(range_bytes):
-      while end_byte > offset and (range_bytes[end_byte] & 0xC0) == 0x80:
+    end_byte = min(total_bytes, offset + _READ_FILE_MAX_BYTES)
+    byte_truncated = end_byte < total_bytes
+    if byte_truncated:
+      while end_byte > offset and (formatted_bytes[end_byte] & 0xC0) == 0x80:
         end_byte -= 1
-      next_byte_offset = end_byte
 
-    chunk_text = range_bytes[offset:end_byte].decode("utf-8")
-    chunk_start_line = start_line_1 + range_bytes[:offset].count(b"\n")
-    chunk_lines = chunk_text.splitlines()
-    chunk_end_line = chunk_start_line + len(chunk_lines) - 1
-    numbered = "\n".join(f"{chunk_start_line + idx}: {line}" for idx, line in enumerate(chunk_lines))
-    if next_byte_offset is not None:
+    chunk_text = formatted_bytes[offset:end_byte].decode("utf-8")
+    if byte_truncated or offset > 0:
       header = (
-          f"Partial read (lines {chunk_start_line}-{chunk_end_line} of "
-          f"{total_lines}): truncated at {_READ_FILE_MAX_BYTES} bytes. "
-          f"Pass ByteOffset={next_byte_offset} to continue."
+          f"Partial read (lines {start_line_1}-{end_line_1} of {total_lines}). "
+          f"Showing bytes {offset}-{end_byte} of {total_bytes} in this line range."
       )
+      if byte_truncated:
+        header += (
+            f" Truncated at the {_READ_FILE_MAX_BYTES}-byte limit. "
+            f"Call read_file again with ByteOffset={end_byte} to continue."
+        )
     else:
-      header = f"Showing lines {chunk_start_line}-{chunk_end_line} of {total_lines}"
-      if chunk_end_line == total_lines and not text.endswith("\n"):
-        numbered += "\n(no newline at end of file)"
-    return f"{ts_header}{header}\n{numbered}"
+      header = f"Showing lines {start_line_1}-{end_line_1} of {total_lines}"
+
+    if not byte_truncated and end_line_1 == total_lines and not text.endswith("\n"):
+      chunk_text += "\n(no newline at end of file)"
+    return f"{ts_header}{header}\n{chunk_text}"
 
   def _default_write_file(
       self, Path: str, Content: str, Overwrite: bool = False, Append: bool = False, **_: Any

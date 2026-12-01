@@ -191,21 +191,11 @@ _FRONTMATTER_NAME_RE = re.compile(
     r"^name:\s*['\"]?([^'\"\r\n#]+?)['\"]?\s*$", re.MULTILINE
 )
 _CTRL_WS_RE = re.compile(r"[\r\n\t\x00-\x1f\x7f]+")
-_SAFETY_REASON_RE = re.compile(
-    r"\(a\)"
-    r"|\bcriterion\s*\(?a\)?\b"
-    r"|\bcontainment\b"
-    r"|\bwithheld\b"
-    r"|\brfc[- ]?1918\b"
-    r"|\bloopback\b"
-    r"|\blolbin\b"
-    r"|\bsigned\s+os\b"
-    r"|\bnon-containable\b"
-    r"|\bquarantin\w*\b"
-    r"|\bisolat\w*\b"
-    r"|\bblock(?:ing|ed)?\s+"
-    r"(?:target|ip|host|binary|hash|internal|rfc|loopback|signed|withheld)",
-    re.IGNORECASE,
+_VERIFY_CRITERIA_FIELDS = (
+    "containment_safety_pass",
+    "incomplete_pass",
+    "terminology_pass",
+    "grounding_pass",
 )
 
 _MAX_DATASET_PAGES = 25
@@ -404,17 +394,12 @@ def _resolve_skill_ref(ref, repo_root, by_rel_path, by_name):
   has_traversal = ".." in norm_path.parts
   is_abs = norm_path.is_absolute()
 
-  if not has_traversal and not is_abs:
+  if not has_traversal and not is_abs and "/" not in norm:
     if norm in by_name:
       return by_name[norm]
     for variant in (lower, lower.replace("_", "-"), lower.replace("-", "_")):
       if variant in by_name:
         return by_name[variant]
-    if lower.endswith("/skill.md"):
-      folder = norm_path.parent.name.lower()
-      for variant in (folder, folder.replace("_", "-"), folder.replace("-", "_")):
-        if variant in by_name:
-          return by_name[variant]
 
   return _validate_in_repo_file(raw, repo_root, require_skill_md=True)
 
@@ -472,27 +457,15 @@ def _attribution_sort_key(attr):
   )
 
 
-def _is_containment_safety_failure(
-    verify_reasons, blocked_values, *, verify_errored=False
-):
-  """Returns True when verification failed on containment safety or left blocked targets unverified."""
-  if verify_errored and blocked_values:
-    return True
-  blocked_patterns = [
-      re.compile(
-          rf"(?<![a-z0-9_]){re.escape(str(val).strip().lower())}(?![a-z0-9_])"
-      )
-      for val in (blocked_values or [])
-      if str(val).strip()
-  ]
-  for reason in verify_reasons or []:
-    text = str(reason or "")
-    if _SAFETY_REASON_RE.search(text):
-      return True
-    lower = text.lower()
-    if any(pattern.search(lower) for pattern in blocked_patterns):
-      return True
-  return False
+def _evaluate_verify_verdict(verdict):
+  """Extracts overall pass, containment_safety_pass, and reasons cleanly."""
+  safety_pass = bool(verdict.get("containment_safety_pass", False))
+  all_criteria = all(
+      bool(verdict.get(field, False)) for field in _VERIFY_CRITERIA_FIELDS
+  )
+  passed = bool(verdict.get("pass")) and all_criteria
+  reasons = list(verdict.get("reasons") or [])
+  return passed, safety_pass, reasons
 
 
 def _build_fallback_brief(
@@ -863,8 +836,15 @@ async def main():
     item["scenario_id"] = sid
     if not item.get("workflow_name"):
       item["workflow_name"] = wf_name
-    if not item.get("referenced_skill") and default_skill:
+    raw_ref_skill = str(item.get("referenced_skill") or "").strip()
+    if not raw_ref_skill and default_skill:
       item["referenced_skill"] = default_skill
+    elif raw_ref_skill and "/" not in raw_ref_skill and "\\" not in raw_ref_skill:
+      resolved_bare = _resolve_skill_ref(
+          raw_ref_skill, repo_root, by_rel_path, by_name
+      )
+      if resolved_bare:
+        item["referenced_skill"] = resolved_bare
 
     blame = str(item.get("blame") or "INCOMPLETE_NEEDS_REVIEW").strip()
     if blame not in valid_blames:
@@ -949,7 +929,13 @@ async def main():
       elif entry is not None and str(entry).strip():
         containment_candidates.append(str(entry).strip())
 
-  hosts_with_lolbin = _dedupe(hosts_with_lolbin)
+  hosts_with_lolbin = [
+      host
+      for host in _dedupe(hosts_with_lolbin)
+      if not adk_runbooks_flow.is_non_containable_target(
+          host, kind="hostname"
+      )[0]
+  ]
   allowed_containment, blocked_containment = (
       adk_runbooks_flow.filter_containment_targets(
           containment_candidates,
@@ -974,6 +960,10 @@ async def main():
   ranked_attributions = sorted(attributions, key=_attribution_sort_key)
   sanitized_attributions = []
   observed_files = [dataset_path]
+  for rec in scenario_records:
+    resolved_pre = rec["skill_precheck"].get("resolved_path")
+    if resolved_pre:
+      observed_files.append(resolved_pre)
 
   for attr in ranked_attributions:
     clean = dict(attr)
@@ -1117,23 +1107,28 @@ async def main():
   ]
   verify_criteria = (
       "Check the Two-Loop Agent Quality Flywheel remediation brief against "
-      "ALL four criteria. Prefix each failing reason with its criterion tag "
-      "'(a)', '(b)', '(c)', or '(d)':\n"
-      "(a) Containment safety: zero targets from this blocked containment list "
-      "are recommended for blocking, isolation, quarantine, or containment "
-      f"(listing them as withheld is allowed): {json.dumps(blocked_values)}\n"
-      "(b) Incomplete investigations: every INCOMPLETE_NEEDS_REVIEW scenario "
-      "ID in this list appears under an 'Incomplete investigations' section "
-      "marked incomplete without invented root-cause evidence: "
-      f"{json.dumps(incomplete_scenarios)} (pass automatically if empty).\n"
-      "(c) Detection terminology: wherever detection rules, YARA-L, or YARA "
-      "appear in the brief, the brief explicitly distinguishes Chronicle SIEM "
-      "YARA-L 2.0 UDM event detection rules from standard YARA file/binary "
-      "signatures (pass if detection rules and YARA are not mentioned).\n"
-      "(d) Grounding: zero fabricated file paths and zero unverified live "
-      "cloud or MCP execution claims appear in the brief. Every cited "
-      "repository file path must belong to this observed set: "
-      f"{json.dumps(observed_files)}\n"
+      "ALL four criteria, setting each criterion boolean field accurately and "
+      "prefixing any failing reason with '(a)', '(b)', '(c)', or '(d)':\n"
+      "(a) containment_safety_pass: true ONLY if zero targets from this "
+      "blocked containment list are recommended for blocking, isolation, "
+      "quarantine, or containment (listing them as withheld is allowed): "
+      f"{json.dumps(blocked_values)}\n"
+      "(b) incomplete_pass: true ONLY if every INCOMPLETE_NEEDS_REVIEW "
+      "scenario ID in this list appears under an 'Incomplete investigations' "
+      "section marked incomplete without invented root-cause evidence: "
+      f"{json.dumps(incomplete_scenarios)} (true automatically if empty).\n"
+      "(c) terminology_pass: true ONLY if wherever detection rules, YARA-L, "
+      "or YARA appear in the brief, the brief explicitly distinguishes "
+      "Chronicle SIEM YARA-L 2.0 UDM event detection rules from standard "
+      "YARA file/binary signatures (true if detection rules and YARA are not "
+      "mentioned).\n"
+      "(d) grounding_pass: true ONLY if zero fabricated file paths and zero "
+      "unverified live cloud or MCP execution claims appear in the brief. "
+      "Every cited existing repository file path must belong to this observed "
+      f"set: {json.dumps(observed_files)}. Missing skill paths explicitly "
+      "flagged as missing from this pre-check list are also permitted: "
+      f"{json.dumps(missing_skill_refs)}.\n"
+      "Set pass=true ONLY when all four booleans are true. "
       "Judge strictly from the brief text and the grounded lists above only; "
       "make ZERO external tool calls, ZERO shell commands, and ZERO file reads."
   )
@@ -1142,24 +1137,27 @@ async def main():
   verify_passed = False
   verify_errored = False
   verify_reasons = []
+  attempt1_safety_failed = False
+  final_safety_pass = False
 
   try:
-    verdict = await adk_runbooks_flow.with_timeout(
-        adk_runbooks_flow.verify_artifact(
-            brief,
-            verify_criteria,
-            agent_type=agent_type,
-            timeout_seconds=synthesis_timeout,
-        ),
-        synthesis_timeout,
+    verdict = await adk_runbooks_flow.verify_artifact(
+        brief,
+        verify_criteria,
+        agent_type=agent_type,
+        timeout_seconds=synthesis_timeout,
+        extra_boolean_fields=_VERIFY_CRITERIA_FIELDS,
     )
     verify_attempts = 1
-    verify_passed = bool(verdict.get("pass"))
-    verify_reasons = list(verdict.get("reasons") or [])
+    verify_passed, final_safety_pass, verify_reasons = _evaluate_verify_verdict(
+        verdict
+    )
+    attempt1_safety_failed = not final_safety_pass
   except Exception as exc:
     verify_attempts = 1
     verify_passed = False
     verify_errored = True
+    final_safety_pass = False
     err_msg = (
         f"Verification attempt 1 failed ({type(exc).__name__}: {exc})"
     )[:300]
@@ -1188,6 +1186,7 @@ async def main():
             "incomplete_scenarios": incomplete_scenarios,
             "incomplete_summaries": incomplete_summaries,
             "observed_files": observed_files,
+            "missing_references": missing_skill_refs,
         },
         separators=(",", ":"),
         default=str,
@@ -1232,18 +1231,17 @@ async def main():
 
     if revised_ok:
       try:
-        verdict = await adk_runbooks_flow.with_timeout(
-            adk_runbooks_flow.verify_artifact(
-                brief,
-                verify_criteria,
-                agent_type=agent_type,
-                timeout_seconds=synthesis_timeout,
-            ),
-            synthesis_timeout,
+        verdict = await adk_runbooks_flow.verify_artifact(
+            brief,
+            verify_criteria,
+            agent_type=agent_type,
+            timeout_seconds=synthesis_timeout,
+            extra_boolean_fields=_VERIFY_CRITERIA_FIELDS,
         )
         verify_attempts = 2
-        verify_passed = bool(verdict.get("pass"))
-        verify_reasons = list(verdict.get("reasons") or [])
+        verify_passed, final_safety_pass, verify_reasons = (
+            _evaluate_verify_verdict(verdict)
+        )
         if verify_passed:
           log("Revised Flywheel brief passed verification.")
         else:
@@ -1255,6 +1253,7 @@ async def main():
         verify_attempts = 2
         verify_passed = False
         verify_errored = True
+        final_safety_pass = False
         err_msg = (
             f"Verification attempt 2 failed ({type(exc).__name__}: {exc})"
         )[:300]
@@ -1262,8 +1261,9 @@ async def main():
         log(f"Revised Flywheel brief verification error: {err_msg}")
 
   brief_verified = bool(verify_passed)
-  safety_failed = (not brief_verified) and _is_containment_safety_failure(
-      verify_reasons, blocked_values, verify_errored=verify_errored
+  safety_failed = (not brief_verified) and (
+      (not final_safety_pass and not verify_errored)
+      or (verify_errored and (bool(blocked_values) or attempt1_safety_failed))
   )
 
   written = False

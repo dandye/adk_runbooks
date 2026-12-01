@@ -44,7 +44,6 @@ except ModuleNotFoundError:
 
 MAX_THREAT_REPORT_BYTES = 32768
 
-_RULE_HEADER_RE = re.compile(r"(?m)^\s*rule\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{")
 _BACKTICK_RUN_RE = re.compile(r"`+")
 _NON_ERROR_FILLER_STRINGS = frozenset({
     "-",
@@ -316,28 +315,6 @@ def _compute_tdo_branch_timeout(candidate_timeout_seconds, max_repair_rounds):
   return (2 + max_repair_rounds) * candidate_timeout_seconds + 30
 
 
-def _extract_rule_header_name(rule_text):
-  """Extracts the rule identifier from the leading 'rule <name> {' header."""
-  idx = 0
-  length = len(rule_text)
-  while idx < length:
-    while idx < length and rule_text[idx] in " \t\r\n":
-      idx += 1
-    if rule_text.startswith("//", idx):
-      nl = rule_text.find("\n", idx + 2)
-      idx = length if nl == -1 else nl + 1
-    elif rule_text.startswith("/*", idx):
-      end = rule_text.find("*/", idx + 2)
-      idx = length if end == -1 else end + 2
-    else:
-      break
-  match = _RULE_HEADER_RE.match(rule_text, idx)
-  if match:
-    return match.group(1)
-  fallback = _RULE_HEADER_RE.search(rule_text, idx)
-  return fallback.group(1) if fallback else ""
-
-
 def _markdown_code_fence(content, info="yaral"):
   """Wraps content in a backtick fence longer than any backtick run inside."""
   body = str(content or "").strip()
@@ -454,7 +431,7 @@ def _evaluate_candidate(draft, fallback_tdo_id):
     )
   rule_text = str(draft.get("yaral2_rule") or "")
   declared_name = str(draft.get("rule_name") or "").strip()
-  header_name = _extract_rule_header_name(rule_text)
+  header_name = adk_runbooks_flow.extract_yaral2_rule_name(rule_text)
   rule_name = declared_name or header_name or f"rule_{fallback_tdo_id}"
 
   structural_errors = list(
@@ -491,10 +468,7 @@ def _evaluate_candidate(draft, fallback_tdo_id):
       and not author_marked_invalid
   )
   return {
-      "tdo_id": (
-          str(draft.get("tdo_id") or fallback_tdo_id).strip()
-          or fallback_tdo_id
-      ),
+      "tdo_id": fallback_tdo_id,
       "rule_name": rule_name,
       "yaral2_rule": rule_text,
       "validated": validated,
@@ -801,6 +775,7 @@ def _evaluate_signoff(
   signoff_approved = (
       raw_approved
       and out_of_scope_confirmed
+      and not issues
       and not missing_from_covered
       and not unvalidated_claimed
       and not incomplete_tdos

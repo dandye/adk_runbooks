@@ -323,7 +323,12 @@ def _discover_skill_files(skills_root_abs, workspace_root, categories, max_skill
       continue
     rel_from_root = os.path.relpath(abs_path, skills_root_abs).replace(os.sep, "/")
     parts = rel_from_root.split("/")
-    category = parts[0] if len(parts) >= 2 else ""
+    if len(parts) >= 3:
+      category = parts[0]
+    elif len(resolved_file.parts) >= 4 and resolved_file.parts[-4] == "skills":
+      category = resolved_file.parts[-3]
+    else:
+      category = ""
     if category_filter and category.lower() not in category_filter:
       continue
     rel_path = resolved_file.relative_to(root_resolved).as_posix()
@@ -744,7 +749,7 @@ async def main():
     records.append({
         "skill_path": rel_path,
         "abs_path": abs_path,
-        "category": category,
+        "category": category or str(static_res.get("category") or ""),
         "raw_skill_name": raw_name,
         "skill_name": raw_name,
         "description": str(static_res.get("description") or ""),
@@ -927,6 +932,10 @@ async def main():
           "Lead Runbook Auditor Turn 1 returned non-dict synthesis payload."
       )
     turn1_report = str(synthesis.get("report_markdown") or "").strip()
+    if not turn1_report:
+      raise adk_runbooks_flow.AdkWorkflowError(
+          "Lead Runbook Auditor Turn 1 returned empty report_markdown."
+      )
     log(
         "Lead Runbook Auditor Turn 1 complete:"
         f" {len(synthesis.get('systemic_clusters') or [])} systemic cluster(s),"
@@ -969,19 +978,29 @@ async def main():
 
   report_changed = bool(verification.get("report_changed", False))
   candidate_report = str(verification.get("final_report_markdown") or "").strip()
+  dropped_replacement = report_changed and not candidate_report
   if report_changed and candidate_report:
     final_report = candidate_report
   else:
-    if report_changed and not candidate_report:
+    if dropped_replacement:
       log(
           "Lead Runbook Auditor Turn 2 set report_changed=True with empty"
-          " final_report_markdown; preserving Turn 1 report."
+          " final_report_markdown; preserving Turn 1 report as unverified."
       )
       report_changed = False
     final_report = turn1_report
 
-  audit_verified = bool(verification.get("verified", False))
-  missing_items = list(verification.get("missing_items") or [])
+  missing_items = [
+      str(item).strip()
+      for item in (verification.get("missing_items") or [])
+      if item is not None and str(item).strip()
+  ]
+  audit_verified = (
+      bool(verification.get("verified", False))
+      and bool(final_report)
+      and not dropped_replacement
+      and not (missing_items and not report_changed)
+  )
   verification_summary = str(verification.get("verification_summary") or "")
   log(
       f"Lead Runbook Auditor Turn 2 verification: verified={audit_verified},"

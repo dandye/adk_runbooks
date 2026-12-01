@@ -39,6 +39,7 @@ def adk_flow(repo_root: Path) -> ModuleType:
   assert module_path.is_file(), f"Missing workflow library: {module_path}"
 
   saved_advanced = sys.modules.pop("advanced", None)
+  saved_dont_write_bytecode = sys.dont_write_bytecode
   spec = importlib.util.spec_from_file_location(
       "adk_runbooks_flow_unit", module_path
   )
@@ -46,8 +47,10 @@ def adk_flow(repo_root: Path) -> ModuleType:
   module = importlib.util.module_from_spec(spec)
   sys.modules["adk_runbooks_flow_unit"] = module
   try:
+    sys.dont_write_bytecode = True
     spec.loader.exec_module(module)
   finally:
+    sys.dont_write_bytecode = saved_dont_write_bytecode
     sys.modules.pop("adk_runbooks_flow_unit", None)
     if saved_advanced is not None:
       sys.modules["advanced"] = saved_advanced
