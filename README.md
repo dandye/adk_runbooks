@@ -1,6 +1,6 @@
 # ADK Runbooks
 
-A comprehensive multi-agent cybersecurity operations system built on Google's Agent Development Kit (ADK). This project provides specialized AI agents that collaborate to handle complex security operations tasks—including incident response, threat hunting, detection engineering, alert triage, and investigation—powered by a **Progressive Disclosure Skills Architecture**.
+A comprehensive multi-agent cybersecurity operations system built on Google's Agent Development Kit (ADK). This project provides specialized AI agents that collaborate to handle complex security operations tasks, including incident response, threat hunting, detection engineering, alert triage, and investigation, powered by a **Progressive Disclosure Skills Architecture**.
 
 ## Documentation
 
@@ -106,7 +106,12 @@ adk_runbooks/
 │   ├── rubrics/              # 4-rubric evaluation implementations
 │   ├── runner.py             # CLI benchmark evaluation runner
 │   └── registry.py           # Workflow definitions and graph executor
-└── tests/                    # Unit and integration test suites
+├── workflows/                # Authored Antigravity Dynamic Workflows and shared adk_runbooks_flow library
+├── .agents/workflows/        # Regular-file workspace discovery mirrors synced from workflows/ (zero symlinks)
+├── scripts/                  # Repository automation (sync_workspace_workflows.py mirror sync and check)
+├── docs/                     # Architecture guides, dynamic workflow docs, benchmarks, and ADRs
+└── tests/                    # Unit, skill validity, and offline dynamic workflow test suites
+    └── workflows/            # Offline run_workflow runtime harness and workflow regression tests
 ```
 
 ---
@@ -166,6 +171,31 @@ adk run manager
 # Run Web UI
 adk web
 ```
+
+---
+
+## Dynamic Workflows
+
+ADK Runbooks includes three zero-cloud [Antigravity Dynamic Workflows](docs/DYNAMIC_WORKFLOWS.md) built on a shared `adk_runbooks_flow` Python library (`workflows/adk_runbooks_flow/`, pure stdlib `asyncio` and core public `run_workflow` functions). In a trusted workspace, invoke them directly as saved slash commands (`/<workflow_name> {...}`), or run them headlessly via the CLI. All three isolate per-item agent contexts, emit compact stdout when writing reports, and enforce deterministic Python gates for runbook hygiene, containment safety, and Chronicle SIEM YARA-L 2.0 rule structure.
+
+| Workflow | Purpose | Key deterministic gates |
+|---|---|---|
+| `adk_skill_hygiene_audit` | Parallel `SKILL.md` runbook hygiene audit across `skills/` with persistent 2-turn Lead Auditor synthesis | `audit_skill_static` (blocking repo-contract `issues` vs. compression `advisories`), boundary-cue-aware TF-IDF overlap detection, sibling-safe `capped_map` |
+| `adk_eval_trajectory_triage` | Parallel failure attribution over `evals/datasets/` with Two-Loop Agent Quality Flywheel brief and `verify_artifact` gate | Block-wins `filter_containment_targets` blocking RFC 1918/loopback/supernet IPs and signed OS LOLBins while preserving clean hostnames/URLs; refuses report write on safety failure |
+| `adk_yaral2_detection_pipeline` | Persistent 2-turn Architect, TDO-isolated `fault_tolerant_candidates` with shuffled judging, and bounded `pipeline()` repair for Chronicle SIEM YARA-L 2.0 UDM rules | `validate_yaral2_structure` and Turn 1 scope separation keeping Chronicle SIEM YARA-L 2.0 distinct from standard YARA static/memory byte signatures |
+
+Workspace discovery reads regular-file mirrors under `.agents/workflows/` (zero symlinks). From your activated virtual environment (`source venv/bin/activate`), verify mirror sync and offline workflow tests with:
+
+```bash
+python3 -B scripts/sync_workspace_workflows.py --check
+python3 -B -m pytest tests/workflows tests/test_all_skills_validity.py tests/test_skill_registry.py -v
+```
+
+Read the full documentation and evaluation records:
+
+- Usage guide, saved `/<name>` and CLI invocations, and `Args` schemas: [docs/DYNAMIC_WORKFLOWS.md](docs/DYNAMIC_WORKFLOWS.md)
+- Live 12-skill benchmark results, threats to validity, and single-arm telemetry: [docs/benchmarks/dynamic_workflows_vs_single_agent.md](docs/benchmarks/dynamic_workflows_vs_single_agent.md)
+- Architectural decision record (MADR + OKF v0.3): [docs/adr/0001-dynamic-workflows-and-fault-tolerant-fanout.md](docs/adr/0001-dynamic-workflows-and-fault-tolerant-fanout.md)
 
 ---
 

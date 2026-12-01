@@ -1,0 +1,70 @@
+name: Dynamic Workflow Tests
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'workflows/**'
+      - '.agents/workflows/**'
+      - 'scripts/sync_workspace_workflows.py'
+      - 'tests/workflows/**'
+      - 'tests/test_all_skills_validity.py'
+      - 'tests/test_skill_registry.py'
+      - 'skills/**'
+      - 'docs/DYNAMIC_WORKFLOWS.md'
+      - 'docs/benchmarks/**'
+      - 'docs/adr/**'
+      - 'README.md'
+      - '.github/workflows/workflow-tests.yml'
+  pull_request:
+    paths:
+      - 'workflows/**'
+      - '.agents/workflows/**'
+      - 'scripts/sync_workspace_workflows.py'
+      - 'tests/workflows/**'
+      - 'tests/test_all_skills_validity.py'
+      - 'tests/test_skill_registry.py'
+      - 'skills/**'
+      - 'docs/DYNAMIC_WORKFLOWS.md'
+      - 'docs/benchmarks/**'
+      - 'docs/adr/**'
+      - 'README.md'
+      - '.github/workflows/workflow-tests.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: workflow-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  workflow-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install pinned test dependencies
+        run: |
+          python3 -m pip install --no-cache-dir \
+            pytest==8.3.5 \
+            jsonschema==4.23.0 \
+            pyyaml==6.0.2
+
+      - name: Verify workspace workflow mirror sync
+        run: python3 -B scripts/sync_workspace_workflows.py --check
+
+      - name: Run offline dynamic workflow and skill test suites
+        run: |
+          python3 -B -m pytest \
+            tests/workflows \
+            tests/test_all_skills_validity.py \
+            tests/test_skill_registry.py \
+            -v
