@@ -1,0 +1,61 @@
+{
+  "name": "adk_yaral2_detection_pipeline",
+  "description": "Zero-cloud Google SecOps Chronicle SIEM YARA-L 2.0 detection engineering pipeline. Uses one persistent multi-turn YARA-L 2.0 Architect to extract behavioral Threat Detection Opportunities while separating standard YARA static binary signatures out of scope (Turn 1), drafts candidate YARA-L 2.0 UDM event detection rules in parallel via fault_tolerant_candidates, enforces deterministic Python YARA-L 2.0 structural guardrails with staged pipeline() repair rounds, and runs Turn 2 Architect sign-off. Needs the adk_runbooks_flow and advanced libraries.",
+  "args": {
+    "type": "object",
+    "properties": {
+      "threat_report": {
+        "type": "string",
+        "description": "Inline threat intelligence report text used to extract Chronicle SIEM YARA-L 2.0 Threat Detection Opportunities."
+      },
+      "threat_report_path": {
+        "type": "string",
+        "description": "Optional path to a threat intelligence report file read via call_tool(read_file)."
+      },
+      "max_tdos": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 8,
+        "default": 2,
+        "description": "Maximum number of behavioral Threat Detection Opportunities to extract and implement as Chronicle SIEM YARA-L 2.0 UDM event rules."
+      },
+      "candidates": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 4,
+        "default": 2,
+        "description": "Number of candidate YARA-L 2.0 rules to draft per opportunity using fault_tolerant_candidates."
+      },
+      "max_repair_rounds": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 4,
+        "default": 2,
+        "description": "Maximum staged pipeline() repair rounds for rules failing deterministic YARA-L 2.0 structural checks or self-reported validation."
+      },
+      "candidate_timeout_seconds": {
+        "type": "integer",
+        "minimum": 60,
+        "maximum": 1800,
+        "default": 480,
+        "description": "Per-candidate timeout in seconds passed to fault_tolerant_candidates."
+      },
+      "worker_model": {
+        "type": "string",
+        "enum": ["inherit", "flash_lite", "flash", "pro"],
+        "default": "inherit",
+        "description": "Model tier for candidate authoring and staged repair worker agents."
+      },
+      "agent_type": {
+        "type": "string",
+        "minLength": 1,
+        "default": "self",
+        "description": "Agent type (type_name) for the persistent Architect, candidate, judge, and repair agents."
+      },
+      "report_path": {
+        "type": "string",
+        "description": "Optional file path where the validated Chronicle SIEM YARA-L 2.0 Markdown rulebook is written via write_file."
+      }
+    }
+  }
+}
