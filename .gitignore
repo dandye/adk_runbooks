@@ -1,9 +1,11 @@
 .env
 **/.env
-**/__pycache__
+__pycache__/
+**/__pycache__/
+*.py[cod]
+.pytest_cache/
 # Isolated Python environment, direnv, and gcloud state
 venv
-.venv
 .venv/
 .gcloud/
 .envrc
